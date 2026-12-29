@@ -133,6 +133,75 @@ pub enum ProjectSessionConfig {
     Inline(SessionConfig),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct SshLifetime(u32);
+
+impl Default for SshLifetime {
+    fn default() -> Self {
+        Self(8 * 3600)
+    }
+}
+
+impl TryFrom<String> for SshLifetime {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let invalid = "Invalid SSH lifetime. Use a positive duration such as 30m or 8h";
+        let scale = match value.as_bytes().last() {
+            Some(b's') => 1,
+            Some(b'm') => 60,
+            Some(b'h') => 3600,
+            _ => return Err(invalid),
+        };
+        if !matches!(value.as_bytes().first(), Some(b'1'..=b'9')) {
+            return Err(invalid);
+        }
+        value[..value.len() - 1]
+            .parse::<u32>()
+            .ok()
+            .and_then(|amount| amount.checked_mul(scale))
+            .filter(|&seconds| i32::try_from(seconds).is_ok())
+            .map(Self)
+            .ok_or(invalid)
+    }
+}
+
+impl From<SshLifetime> for String {
+    fn from(value: SshLifetime) -> Self {
+        format!("{}s", value.0)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshConfig {
+    principal: String,
+    #[serde(deserialize_with = "SshConfig::parse_authority")]
+    authority: ssh_key::PublicKey,
+    #[serde(default)]
+    lifetime: SshLifetime,
+}
+
+impl SshConfig {
+    fn parse_authority<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<ssh_key::PublicKey, D::Error> {
+        let value = String::deserialize(input)?;
+        ssh_key::PublicKey::from_openssh(value.trim()).map_err(|error| {
+            serde::de::Error::custom(format!("Invalid ssh.authority public key: {error}"))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct MachineSsh {
+    remote_unlock: bool,
+    lifetime: Option<SshLifetime>,
+    source_addresses: Vec<std::net::IpAddr>,
+}
+
 /// Configuration for a machine reachable over SSH.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +209,8 @@ pub struct MachineConfig {
     name: String,
     address: String,
     username: String,
+    #[serde(default)]
+    ssh: MachineSsh,
 }
 
 impl MachineConfig {
@@ -185,6 +256,7 @@ pub struct Config {
     projects: Vec<ProjectConfig>,
     #[serde(default)]
     machines: Vec<MachineConfig>,
+    ssh: Option<SshConfig>,
 }
 
 impl Config {
@@ -195,9 +267,26 @@ impl Config {
     /// Returns an error if session templates, project names, project paths, or
     /// default-session references are invalid.
     pub fn validate_and_normalize(&mut self) -> Result<(), ConfigError> {
+        if let Some(ssh) = &self.ssh
+            && (ssh.principal.is_empty()
+                || ssh.principal.contains([',', '\0'])
+                || ssh.principal.contains(char::is_whitespace))
+        {
+            return Err(ConfigError::Validation(
+                "Expected a single SSH principal".into(),
+            ));
+        }
         let mut machine_names = HashSet::new();
         for machine in &self.machines {
             machine.validate()?;
+            if let (Some(ssh), Some(lifetime)) = (&self.ssh, machine.ssh.lifetime)
+                && lifetime > ssh.lifetime
+            {
+                return Err(ConfigError::Validation(format!(
+                    "SSH lifetime for {} exceeds ssh.lifetime",
+                    machine.name
+                )));
+            }
             if !machine_names.insert(machine.name.clone()) {
                 return Err(ConfigError::Validation(format!(
                     "Duplicate machine name \"{}\"",
@@ -395,6 +484,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), session())]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         }
     }
 
@@ -514,6 +604,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), session())]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         };
 
         assert!(config.validate_and_normalize().is_err());
@@ -529,6 +620,7 @@ mod tests {
                 sessions: HashMap::from([(name.to_owned(), session())]),
                 projects: vec![],
                 machines: vec![],
+                ssh: None,
             };
 
             assert!(
@@ -547,6 +639,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), SessionConfig { windows: vec![] })]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         };
 
         assert!(config.validate_and_normalize().is_err());

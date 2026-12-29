@@ -81,7 +81,8 @@ allow-workspace = true
 deny = []
 
 # Certain crates/versions that will be skipped when doing duplicate detection.
-skip = []
+# ssh-derive uses syn 3 while clap, serde and thiserror still require syn 2.
+skip = [{ name = "syn", version = "=3.0.12" }]
 
 # Like skip but with entire direct & transitive dependency tree of crate
 skip-tree = []

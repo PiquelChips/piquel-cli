@@ -104,15 +104,30 @@ in
               };
             };
 
+            lifetimeType = types.strMatching "[1-9][0-9]*[smh]";
+
             machineConfigType = types.submodule {
               options = {
                 name = mkOption {
                   type = types.str;
-                  description = "Machine name used by piquel's -m/--machine flag.";
+                  description = "Machine name used by piquel ssh.";
                 };
                 address = mkOption {
                   type = types.str;
                   description = "SSH server address for the machine.";
+                };
+                ssh = {
+                  remoteUnlock = lib.mkEnableOption "remote SSH certificate management";
+                  sourceAddresses = mkOption {
+                    type = types.listOf types.str;
+                    default = [ ];
+                    description = "Source IPs allowed by a remote certificate. Required for remote unlock.";
+                  };
+                  lifetime = mkOption {
+                    type = types.nullOr lifetimeType;
+                    default = null;
+                    description = "Optionally shorten this machine's SSH certificate lifetime.";
+                  };
                 };
                 username = mkOption {
                   type = types.str;
@@ -122,6 +137,30 @@ in
             };
           in
           {
+            ssh = mkOption {
+              default = null;
+              description = "Optional SSH certificate signing and verification settings.";
+              type = types.nullOr (
+                types.submodule {
+                  options = {
+                    principal = mkOption {
+                      type = types.str;
+                      description = "User principal trusted by the SSH servers.";
+                    };
+                    authority = mkOption {
+                      type = types.str;
+                      description = "OpenSSH public key of the signing authority.";
+                    };
+                    lifetime = mkOption {
+                      type = lifetimeType;
+                      default = "8h";
+                      description = "Maximum validity in seconds (s), minutes (m), or hours (h).";
+                    };
+                  };
+                }
+              );
+            };
+
             projects_dir = mkOption {
               type = types.str;
               default = "~/Projects";

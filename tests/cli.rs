@@ -716,10 +716,41 @@ exit 64
 }
 
 #[test]
-fn list_accepts_machine_config_and_stays_local() {
+fn local_ssh_lock_removes_the_certificate_even_with_broken_config() {
     let temp = TestDir::new();
-    let config = write_config(
-        &temp,
+    let config = write_config(&temp, "{");
+    let session = temp.path().join(".ssh/piquel");
+    fs::create_dir_all(&session).expect("session directory");
+    let certificate = session.join("session-cert.pub");
+    fs::write(&certificate, "stale").expect("stale certificate");
+
+    let output = piquel()
+        .env("HOME", temp.path())
+        .args(["--config", path_str(&config), "ssh", "lock"])
+        .output()
+        .expect("piquel should run");
+
+    assert_success(&output, "SSH certificate locked.\n", "");
+    assert!(!certificate.exists());
+}
+
+#[test]
+fn remote_ssh_management_requires_explicit_opt_in() {
+    let temp = TestDir::new();
+    let config = config_with_machine(&temp);
+    for action in ["unlock", "lock", "status"] {
+        let output = piquel()
+            .env("PATH", temp.path())
+            .args(["--config", path_str(&config), "ssh", action, "pi"])
+            .output()
+            .expect("piquel should run");
+        assert_failure(&output, &["Remote SSH management is disabled for pi"]);
+    }
+}
+
+fn config_with_machine(temp: &TestDir) -> PathBuf {
+    write_config(
+        temp,
         &format!(
             r#"{{
                 "default_session": "default",
@@ -731,7 +762,13 @@ fn list_accepts_machine_config_and_stays_local() {
             }}"#,
             machine_config("pi.example.test")
         ),
-    );
+    )
+}
+
+#[test]
+fn list_accepts_machine_config_and_stays_local() {
+    let temp = TestDir::new();
+    let config = config_with_machine(&temp);
     let tmux_log = temp.path().join("tmux.log");
     let bin = bin_dir_with(
         &temp,
