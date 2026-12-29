@@ -142,8 +142,10 @@ pub fn run() -> Result<()> {
             Ok,
         )?;
 
-    let mut config = config::read_config(&config_path)?;
-    config.validate_and_normalize()?;
+    if let Commands::Ssh(command) = &cli.command {
+        return command.run(&config_path);
+    }
+    let config = config::load_config(&config_path)?;
 
     if matches!(
         cli.command,
@@ -169,8 +171,7 @@ pub fn run() -> Result<()> {
     let state = State::new(config);
 
     match &cli.command {
-        Commands::Completions { .. } => Ok(()), // handled before config loading
-        Commands::Ssh(command) => command.run(&state.config),
+        Commands::Completions { .. } | Commands::Ssh(_) => Ok(()),
         Commands::List => state.list(),
         Commands::Pick { project, session } => state.pick(project.as_deref(), session.as_deref()),
         Commands::Project { command } => match command {

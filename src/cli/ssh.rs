@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, Write},
     os::unix::{fs::DirBuilderExt, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use ssh_key::{Algorithm, Certificate, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
 
-use crate::{Config, MachineConfig, SshConfig, command};
+use crate::{Config, MachineConfig, SshConfig, command, config};
 
 const CLOCK_SKEW: u64 = 60;
 
@@ -45,31 +45,38 @@ pub enum SshCommand {
 }
 
 impl SshCommand {
-    pub(super) fn run(&self, config: &Config) -> Result<()> {
-        let target = match self {
-            Self::Connect { machine } => Some(machine),
-            Self::Unlock { machine } | Self::Lock { machine } | Self::Status { machine } => {
-                machine.as_ref()
-            }
-            Self::Receive => None,
-        };
-        if let Some(name) = target {
-            let machine = config
-                .machine(name)
-                .with_context(|| format!("Unknown machine {name}"))?;
-            return self.remote(config, machine);
-        }
-
-        let mut session = Session::open()?;
+    pub(super) fn run(&self, path: &Path) -> Result<()> {
         match self {
-            Self::Unlock { .. } | Self::Receive => {
-                session.unlock(config.ssh_settings()?, matches!(self, Self::Receive))?;
+            Self::Connect { machine: name }
+            | Self::Unlock {
+                machine: Some(name),
             }
-            Self::Lock { .. } => session.lock()?,
-            Self::Status { .. } => (),
-            Self::Connect { .. } => unreachable!(),
+            | Self::Lock {
+                machine: Some(name),
+            }
+            | Self::Status {
+                machine: Some(name),
+            } => {
+                let config = config::load_config(path)?;
+                let machine = config
+                    .machine(name)
+                    .with_context(|| format!("Unknown machine {name}"))?;
+                self.remote(&config, machine)
+            }
+            Self::Lock { machine: None } => {
+                let session = Session::open()?;
+                session.lock()?;
+                session.status()
+            }
+            Self::Unlock { machine: None } | Self::Receive | Self::Status { machine: None } => {
+                let config = config::load_config(path)?;
+                let mut session = Session::open()?;
+                if !matches!(self, Self::Status { .. }) {
+                    session.unlock(config.ssh_settings()?, matches!(self, Self::Receive))?;
+                }
+                session.status()
+            }
         }
-        session.status()
     }
 
     fn remote(&self, config: &Config, machine: &MachineConfig) -> Result<()> {

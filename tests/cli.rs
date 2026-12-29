@@ -716,6 +716,25 @@ exit 64
 }
 
 #[test]
+fn local_ssh_lock_removes_the_certificate_even_with_broken_config() {
+    let temp = TestDir::new();
+    let config = write_config(&temp, "{");
+    let session = temp.path().join(".ssh/piquel");
+    fs::create_dir_all(&session).expect("session directory");
+    let certificate = session.join("session-cert.pub");
+    fs::write(&certificate, "stale").expect("stale certificate");
+
+    let output = piquel()
+        .env("HOME", temp.path())
+        .args(["--config", path_str(&config), "ssh", "lock"])
+        .output()
+        .expect("piquel should run");
+
+    assert_success(&output, "SSH certificate locked.\n", "");
+    assert!(!certificate.exists());
+}
+
+#[test]
 fn remote_ssh_management_requires_explicit_opt_in() {
     let temp = TestDir::new();
     let config = config_with_machine(&temp);
