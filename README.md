@@ -94,13 +94,14 @@ name is given, it derives the tmux session name from the directory name.
 
 ## SSH
 
-`piquel ssh connect pi` opens OpenSSH using the address and username in
+`piquel ssh connect builder` opens OpenSSH using the address and username in
 `machines`. To use temporary certificates, configure the same public authority
 and principal on both computers. Servers must already trust that authority
 for this principal. The signing computer uses `~/.ssh/id_ed25519_sk`.
 
 ```nix
 programs.piquelcli.settings = {
+  sessions.default.windows = [ { } ];
   ssh = {
     principal = "operator";
     authority = builtins.readFile ./yubikey.pub;
