@@ -269,7 +269,7 @@ impl Session {
 
     fn lock(&self) -> Result<()> {
         self.guard.set_len(0)?;
-        if self.socket.try_exists()? && self.agent_running()? {
+        if self.socket.try_exists()? && self.identities()?.is_some() {
             checked(self.add().args(["-q", "-D"]))?;
         }
         for path in [&self.certificate, &self.public] {
@@ -299,17 +299,23 @@ impl Session {
         Ok(())
     }
 
-    fn agent_running(&self) -> Result<bool> {
-        let probe = self
+    fn identities(&self) -> Result<Option<String>> {
+        let keys = self
             .add()
-            .arg("-l")
+            .arg("-L")
             .output()
             .context("Could not run ssh-add")?;
-        Ok(probe.status.code() != Some(2))
+        match keys.status.code() {
+            Some(0) => Ok(Some(String::from_utf8(keys.stdout)?)),
+            Some(1) => Ok(Some(String::new())),
+            Some(2) => Ok(None),
+            _ => anyhow::bail!("ssh-add -L failed with {}", keys.status),
+        }
     }
 
-    fn install(&self, key: &PrivateKey, duration: u64) -> Result<()> {
-        if !self.agent_running()? {
+    fn install(&self, key: &PrivateKey, duration: u64) -> Result<String> {
+        let previous = self.identities()?;
+        if previous.is_none() {
             if self.socket.try_exists()? {
                 fs::remove_file(&self.socket)?;
             }
@@ -335,7 +341,7 @@ impl Session {
         let status = child.wait().context("Could not wait for ssh-add")?;
         written.context("Could not write to ssh-add")?;
         ensure!(status.success(), "ssh-add failed with {status}");
-        Ok(())
+        Ok(previous.unwrap_or_default())
     }
 
     fn unlock(&mut self, settings: &SshConfig, receive: bool) -> Result<()> {
@@ -396,12 +402,15 @@ impl Session {
                 && cert.valid_before() - cert.valid_after() <= maximum + CLOCK_SKEW,
             "Invalid certificate lifetime"
         );
-        self.install(&key, maximum.min(cert.valid_before() - time))?;
+        let previous = self.install(&key, maximum.min(cert.valid_before() - time))?;
         fs::rename(cert_path, &self.certificate)?;
-        if self.has_key()? {
-            checked(self.add().args(["-q", "-d"]).arg(&self.public))?;
-        }
         fs::rename(public_path, &self.public)?;
+        let old_key = tmp.path().join("previous.pub");
+        for identity in previous.lines() {
+            fs::write(&old_key, format!("{identity}\n"))?;
+            checked(self.add().args(["-q", "-d"]).arg(&old_key))
+                .context("New certificate installed but could not remove a previous key")?;
+        }
         Ok(())
     }
 }

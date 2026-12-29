@@ -139,6 +139,7 @@ Anyone with access to that agent and certificate can use them until lock
 or expiry. Existing connections stay open. Remote management is opt-in.
 Use the builder's outgoing IPs for `sourceAddresses`. A machine can shorten
 the global lifetime, which defaults to eight hours. Use `s`, `m` or `h`.
+The requested lifetime must also fit within the builder's own `ssh.lifetime`.
 
 ## Configuration
 
