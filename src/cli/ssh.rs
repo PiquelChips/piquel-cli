@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use ssh_key::{Algorithm, Certificate, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
 
@@ -87,7 +87,7 @@ impl SshCommand {
             "Expected an SSH username and a separate host address"
         );
         if matches!(self, Self::Connect { .. }) {
-            return Err(ssh.arg("--").arg(machine.address()).exec().into());
+            return Err(ssh.arg("--").arg(machine.address()).exec()).context("Could not run ssh");
         }
         ensure!(
             machine.ssh.remote_unlock,
@@ -117,7 +117,8 @@ impl SshCommand {
                     .arg("receive")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .spawn()?;
+                    .spawn()
+                    .context("Could not run ssh")?;
                 let mut stdout = child.stdout.take().context("Missing SSH output")?;
                 let exchange = (|| -> Result<()> {
                     let request = message(&mut stdout).context("Expected a public key from piquel ssh receive. Check the remote CLI and SSH connection")?;
@@ -134,7 +135,7 @@ impl SshCommand {
                     Ok(())
                 })();
                 drop(stdout);
-                let status = child.wait()?;
+                let status = child.wait().context("Could not wait for ssh")?;
                 exchange?;
                 ensure!(status.success(), "Remote unlock failed with {status}");
                 Ok(())
@@ -167,22 +168,6 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn seconds(value: &str) -> Result<u64> {
-    let unit = value.chars().last().context("Empty SSH lifetime")?;
-    let scale = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        _ => bail!("Use an SSH lifetime like 30m or 8h"),
-    };
-    value[..value.len() - 1]
-        .parse::<u64>()
-        .context("Invalid SSH lifetime")?
-        .checked_mul(scale)
-        .filter(|n| (1..=u64::from(u32::MAX)).contains(n))
-        .context("Invalid SSH lifetime")
-}
-
 impl Config {
     fn ssh_settings(&self) -> Result<&SshConfig> {
         self.ssh
@@ -198,14 +183,8 @@ impl SshConfig {
             "Expected a single SSH principal"
         );
         let start = now()?;
-        let max = seconds(&self.lifetime)?;
-        let duration = remote
-            .and_then(|m| m.ssh.lifetime.as_deref())
-            .map(seconds)
-            .transpose()?
-            .unwrap_or(max);
-        ensure!(duration <= max, "Machine lifetime exceeds ssh.lifetime");
-        let end = start + duration;
+        let duration = remote.and_then(|m| m.ssh.lifetime).unwrap_or(self.lifetime);
+        let end = start + u64::from(duration.0);
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("key.pub");
         key.write_openssh_file(&path)?;
@@ -276,7 +255,8 @@ impl Session {
                 .arg("-T")
                 .arg(&self.public)
                 .stderr(Stdio::null())
-                .status()?
+                .status()
+                .context("Could not run ssh-add")?
                 .success())
     }
 
@@ -311,7 +291,12 @@ impl Session {
     }
 
     fn install(&self, key: &PrivateKey, duration: u64) -> Result<()> {
-        if self.add().arg("-l").output()?.status.code() == Some(2) {
+        let probe = self
+            .add()
+            .arg("-l")
+            .output()
+            .context("Could not run ssh-add")?;
+        if probe.status.code() == Some(2) {
             if self.socket.try_exists()? {
                 fs::remove_file(&self.socket)?;
             }
@@ -327,14 +312,15 @@ impl Session {
             .add()
             .args(["-q", "-t", &duration.to_string(), "-"])
             .stdin(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .context("Could not run ssh-add")?;
         let written = child
             .stdin
             .take()
             .context("Missing ssh-add input")?
             .write_all(pem.as_bytes());
-        let status = child.wait()?;
-        written?;
+        let status = child.wait().context("Could not wait for ssh-add")?;
+        written.context("Could not write to ssh-add")?;
         ensure!(status.success(), "ssh-add failed with {status}");
         Ok(())
     }
@@ -380,7 +366,7 @@ impl Session {
         ensure!(
             cert.valid_after() <= time
                 && time < cert.valid_before()
-                && cert.valid_before() - cert.valid_after() <= seconds(&settings.lifetime)?,
+                && cert.valid_before() - cert.valid_after() <= u64::from(settings.lifetime.0),
             "Invalid certificate lifetime"
         );
         self.install(&key, cert.valid_before() - time)?;

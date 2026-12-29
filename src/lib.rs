@@ -133,24 +133,59 @@ pub enum ProjectSessionConfig {
     Inline(SessionConfig),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct SshLifetime(u32);
+
+impl Default for SshLifetime {
+    fn default() -> Self {
+        Self(8 * 3600)
+    }
+}
+
+impl TryFrom<String> for SshLifetime {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let invalid = "Invalid SSH lifetime. Use a positive duration such as 30m or 8h";
+        let scale = match value.as_bytes().last() {
+            Some(b's') => 1,
+            Some(b'm') => 60,
+            Some(b'h') => 3600,
+            _ => return Err(invalid),
+        };
+        if !matches!(value.as_bytes().first(), Some(b'1'..=b'9')) {
+            return Err(invalid);
+        }
+        value[..value.len() - 1]
+            .parse::<u32>()
+            .ok()
+            .and_then(|amount| amount.checked_mul(scale))
+            .map(Self)
+            .ok_or(invalid)
+    }
+}
+
+impl From<SshLifetime> for String {
+    fn from(value: SshLifetime) -> Self {
+        format!("{}s", value.0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SshConfig {
     principal: String,
     authority: String,
-    #[serde(default = "default_lifetime")]
-    lifetime: String,
-}
-
-fn default_lifetime() -> String {
-    "8h".into()
+    #[serde(default)]
+    lifetime: SshLifetime,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct MachineSsh {
     remote_unlock: bool,
-    lifetime: Option<String>,
+    lifetime: Option<SshLifetime>,
     source_addresses: Vec<std::net::IpAddr>,
 }
 
@@ -222,6 +257,14 @@ impl Config {
         let mut machine_names = HashSet::new();
         for machine in &self.machines {
             machine.validate()?;
+            if let (Some(ssh), Some(lifetime)) = (&self.ssh, machine.ssh.lifetime)
+                && lifetime > ssh.lifetime
+            {
+                return Err(ConfigError::Validation(format!(
+                    "SSH lifetime for {} exceeds ssh.lifetime",
+                    machine.name
+                )));
+            }
             if !machine_names.insert(machine.name.clone()) {
                 return Err(ConfigError::Validation(format!(
                     "Duplicate machine name \"{}\"",
