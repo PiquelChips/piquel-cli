@@ -709,6 +709,7 @@ checksum = "4d3568b7d177c15e3bfe93292648d8178e02069367a4a59721a921e98b993260"
 dependencies = [
  "ctutils",
  "ml-dsa",
+ "serde",
  "signature",
  "ssh-cipher",
  "ssh-encoding",

@@ -177,9 +177,21 @@ impl From<SshLifetime> for String {
 #[serde(deny_unknown_fields)]
 struct SshConfig {
     principal: String,
-    authority: String,
+    #[serde(deserialize_with = "SshConfig::parse_authority")]
+    authority: ssh_key::PublicKey,
     #[serde(default)]
     lifetime: SshLifetime,
+}
+
+impl SshConfig {
+    fn parse_authority<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<ssh_key::PublicKey, D::Error> {
+        let value = String::deserialize(input)?;
+        ssh_key::PublicKey::from_openssh(value.trim()).map_err(|error| {
+            serde::de::Error::custom(format!("Invalid ssh.authority public key: {error}"))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

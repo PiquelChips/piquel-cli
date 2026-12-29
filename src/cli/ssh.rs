@@ -380,8 +380,7 @@ impl Session {
                 && cert.cert_type().is_user()
                 && !cert.extensions().contains_key("permit-agent-forwarding")
                 && (!receive || cert.critical_options().contains_key("source-address"))
-                && cert.signature_key()
-                    == PublicKey::from_openssh(settings.authority.trim())?.key_data()
+                && cert.signature_key() == settings.authority.key_data()
                 && cert.valid_principals() == std::slice::from_ref(&settings.principal),
             "Unexpected SSH certificate"
         );

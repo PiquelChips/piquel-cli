@@ -23,7 +23,7 @@ clap_complete = "4"
 ed25519-compact = { version = "2.8", default-features = false, features = ["random", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
-ssh-key = { version = "0.7", default-features = false, features = ["std"] }
+ssh-key = { version = "0.7", default-features = false, features = ["serde", "std"] }
 tempfile = { version = "3", default-features = false }
 thiserror = "2"
 
