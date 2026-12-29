@@ -133,6 +133,27 @@ pub enum ProjectSessionConfig {
     Inline(SessionConfig),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshConfig {
+    principal: String,
+    authority: String,
+    #[serde(default = "default_lifetime")]
+    lifetime: String,
+}
+
+fn default_lifetime() -> String {
+    "8h".into()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct MachineSsh {
+    remote_unlock: bool,
+    lifetime: Option<String>,
+    source_addresses: Vec<std::net::IpAddr>,
+}
+
 /// Configuration for a machine reachable over SSH.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +161,8 @@ pub struct MachineConfig {
     name: String,
     address: String,
     username: String,
+    #[serde(default)]
+    ssh: MachineSsh,
 }
 
 impl MachineConfig {
@@ -185,6 +208,7 @@ pub struct Config {
     projects: Vec<ProjectConfig>,
     #[serde(default)]
     machines: Vec<MachineConfig>,
+    ssh: Option<SshConfig>,
 }
 
 impl Config {
@@ -395,6 +419,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), session())]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         }
     }
 
@@ -514,6 +539,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), session())]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         };
 
         assert!(config.validate_and_normalize().is_err());
@@ -529,6 +555,7 @@ mod tests {
                 sessions: HashMap::from([(name.to_owned(), session())]),
                 projects: vec![],
                 machines: vec![],
+                ssh: None,
             };
 
             assert!(
@@ -547,6 +574,7 @@ mod tests {
             sessions: HashMap::from([("default".to_owned(), SessionConfig { windows: vec![] })]),
             projects: vec![],
             machines: vec![],
+            ssh: None,
         };
 
         assert!(config.validate_and_normalize().is_err());

@@ -8,6 +8,8 @@ use crate::{Config, command, config, tmux};
 
 mod projects;
 mod sessions;
+mod ssh;
+pub use ssh::SshCommand;
 
 const CONFIG_ENV_VAR: &str = "PIQUEL_CONFIG";
 
@@ -32,6 +34,9 @@ pub enum Commands {
         /// Shell to generate completions for.
         shell: Shell,
     },
+    /// Manage SSH certificates or connect to a configured machine.
+    #[command(subcommand)]
+    Ssh(SshCommand),
     /// List running tmux sessions
     List,
     /// Interactively pick a running tmux session or configured project
@@ -165,6 +170,7 @@ pub fn run() -> Result<()> {
 
     match &cli.command {
         Commands::Completions { .. } => Ok(()), // handled before config loading
+        Commands::Ssh(command) => command.run(&state.config),
         Commands::List => state.list(),
         Commands::Pick { project, session } => state.pick(project.as_deref(), session.as_deref()),
         Commands::Project { command } => match command {

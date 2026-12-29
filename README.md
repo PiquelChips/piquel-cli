@@ -3,7 +3,7 @@
 `piquel` is a small Rust CLI for opening project and ad hoc workspaces in
 tmux. It reads a JSON config, lists configured projects, opens tmux sessions
 from reusable templates, and can route through `fzf` when picking a running
-session or project interactively.
+session or project interactively. It can also manage temporary SSH certificates.
 
 ## Requirements
 
@@ -11,6 +11,7 @@ session or project interactively.
 - `tmux` for session commands
 - `fzf` for `piquel pick`
 - `git` when using project worktree selection
+- OpenSSH with security key support for `piquel ssh`
 
 ## Install
 
@@ -42,6 +43,8 @@ Commands:
 
 ```text
 piquel completions <shell>
+piquel ssh connect <machine>
+piquel ssh unlock|status|lock [machine]
 piquel list
 piquel pick [project] [--session <template>]
 piquel project list
@@ -64,9 +67,7 @@ tmux sessions and configured projects, lets `fzf` select one, then attaches to
 the session or opens the project branch workflow. `piquel pick <project>` skips
 the first picker and opens that project's branch workflow directly.
 
-All commands operate on the local machine. The config file may still contain
-`machines` entries, but they are only parsed and validated as configuration
-data; command dispatch does not use them.
+Project and tmux commands always run locally.
 
 The branch picker lists local git branches only. It does not fetch and does not
 create remote-tracking branches. If the selected branch already has a worktree,
@@ -90,6 +91,52 @@ opens the configured project path with tmux session name `project`.
 `piquel session` opens an arbitrary directory with a configured session
 template. If no path is given, it uses the current working directory. If no
 name is given, it derives the tmux session name from the directory name.
+
+## SSH
+
+`piquel ssh connect pi` opens OpenSSH using the address and username in
+`machines`. To use temporary certificates, configure the same public authority
+and principal on both computers. Servers must already trust that authority
+for this principal. The signing computer uses `~/.ssh/id_ed25519_sk`.
+
+```nix
+programs.piquelcli.settings = {
+  ssh = {
+    principal = "operator";
+    authority = builtins.readFile ./yubikey.pub;
+    lifetime = "8h";
+  };
+  machines = [{
+    name = "builder";
+    address = "builder.example.org";
+    username = "operator";
+    ssh = {
+      remoteUnlock = true;
+      sourceAddresses = [ "192.0.2.10" ];
+      lifetime = "1h";
+    };
+  }];
+};
+```
+
+Set `IdentityAgent ~/.ssh/piquel/agent` and
+`CertificateFile ~/.ssh/piquel/session-cert.pub` in the relevant OpenSSH
+host blocks on both computers. Verify the builder's host key on first login.
+The builder must have `piquel` on its SSH command path.
+
+```sh
+piquel ssh unlock          # touch the key to sign locally
+piquel ssh unlock builder  # touch again for the builder
+piquel ssh status builder
+piquel ssh lock builder
+piquel ssh lock
+```
+
+Each computer keeps its own temporary private key in a dedicated agent.
+Anyone with access to that agent and certificate can use them until lock
+or expiry. Existing connections stay open. Remote management is opt-in.
+Use the builder's outgoing IPs for `sourceAddresses`. A machine can shorten
+the global lifetime, which defaults to eight hours. Use `s`, `m` or `h`.
 
 ## Configuration
 
@@ -184,8 +231,8 @@ Fields:
   one window.
 - `projects`: configured repositories. The project name is derived from the
   repository basename unless `name` is set.
-- `machines`: configured machine records. They are validated and preserved in
-  the schema, but commands do not currently use them.
+- `machines`: SSH destinations with a name, address and username.
+- `ssh` and `machines[].ssh`: optional [certificate settings](#ssh).
 - `projects[].path`: explicit project path. Defaults to
   `<projects_dir>/<project-name>`.
 - `projects[].default_session`: either the name of a global session template or
@@ -204,7 +251,8 @@ invoked. Window names, when set, must not be blank.
 Commands are local process executions. Modules that own an external command
 build `CommandRequest` values, usually in `tmux` or `git`, and run them through
 the local `command` module. User-facing interactions such as printing output or
-running `fzf` stay in the CLI and feedback modules.
+running `fzf` stay in the CLI and feedback modules. SSH uses OpenSSH processes
+directly for interactive logins and the certificate exchange.
 
 ## Testing
 
