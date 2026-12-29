@@ -161,6 +161,7 @@ impl TryFrom<String> for SshLifetime {
             .parse::<u32>()
             .ok()
             .and_then(|amount| amount.checked_mul(scale))
+            .filter(|&seconds| i32::try_from(seconds).is_ok())
             .map(Self)
             .ok_or(invalid)
     }
@@ -254,6 +255,15 @@ impl Config {
     /// Returns an error if session templates, project names, project paths, or
     /// default-session references are invalid.
     pub fn validate_and_normalize(&mut self) -> Result<(), ConfigError> {
+        if let Some(ssh) = &self.ssh
+            && (ssh.principal.is_empty()
+                || ssh.principal.contains([',', '\0'])
+                || ssh.principal.contains(char::is_whitespace))
+        {
+            return Err(ConfigError::Validation(
+                "Expected a single SSH principal".into(),
+            ));
+        }
         let mut machine_names = HashSet::new();
         for machine in &self.machines {
             machine.validate()?;

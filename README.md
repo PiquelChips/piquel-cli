@@ -122,7 +122,8 @@ programs.piquelcli.settings = {
 
 Set `IdentityAgent ~/.ssh/piquel/agent` and
 `CertificateFile ~/.ssh/piquel/session-cert.pub` in the relevant OpenSSH
-host blocks on both computers. Verify the builder's host key on first login.
+host blocks on both computers. With `IdentitiesOnly yes`, also set
+`IdentityFile ~/.ssh/piquel/session.pub`. Verify the builder's host key on first login.
 The builder must have `piquel` on its SSH command path.
 
 ```sh

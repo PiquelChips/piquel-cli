@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::PathBuf,
     process::{Command, Stdio},
@@ -13,6 +13,8 @@ use clap::Subcommand;
 use ssh_key::{Algorithm, Certificate, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
 
 use crate::{Config, MachineConfig, SshConfig, command};
+
+const CLOCK_SKEW: u64 = 60;
 
 /// SSH operations on this computer or a configured machine.
 #[derive(Debug, Subcommand)]
@@ -58,12 +60,7 @@ impl SshCommand {
             return self.remote(config, machine);
         }
 
-        let session = Session::open()?;
-        let guard = File::options()
-            .create(true)
-            .append(true)
-            .open(session.dir.join("lock"))?;
-        guard.lock()?;
+        let mut session = Session::open()?;
         match self {
             Self::Unlock { .. } | Self::Receive => {
                 session.unlock(config.ssh_settings()?, matches!(self, Self::Receive))?;
@@ -119,7 +116,7 @@ impl SshCommand {
                     .stdout(Stdio::piped())
                     .spawn()
                     .context("Could not run ssh")?;
-                let mut stdout = child.stdout.take().context("Missing SSH output")?;
+                let mut stdout = BufReader::new(child.stdout.take().context("Missing SSH output")?);
                 let exchange = (|| -> Result<()> {
                     let request = message(&mut stdout).context("Expected a public key from piquel ssh receive. Check the remote CLI and SSH connection")?;
                     let key = PublicKey::from_openssh(&request)?;
@@ -145,9 +142,9 @@ impl SshCommand {
     }
 }
 
-fn message(input: impl Read) -> Result<String> {
+fn message(input: impl BufRead) -> Result<String> {
     let mut line = String::new();
-    BufReader::new(input.take(8192)).read_line(&mut line)?;
+    input.take(8192).read_line(&mut line)?;
     ensure!(line.pop() == Some('\n'), "Missing or oversized SSH message");
     Ok(line)
 }
@@ -178,13 +175,7 @@ impl Config {
 
 impl SshConfig {
     fn sign(&self, key: &PublicKey, remote: Option<&MachineConfig>) -> Result<String> {
-        ensure!(
-            !self.principal.is_empty() && !self.principal.contains([',', ' ', '\n']),
-            "Expected a single SSH principal"
-        );
-        let start = now()?;
         let duration = remote.and_then(|m| m.ssh.lifetime).unwrap_or(self.lifetime);
-        let end = start + u64::from(duration.0);
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("key.pub");
         key.write_openssh_file(&path)?;
@@ -195,11 +186,11 @@ impl SshConfig {
             .arg(command::home_dir()?.join(".ssh/id_ed25519_sk"))
             .args([
                 "-I",
-                &format!("{name}-{end}"),
+                &format!("{name}-{}", now()?),
                 "-n",
                 &self.principal,
                 "-V",
-                &format!("{start:#x}:{end:#x}"),
+                &format!("-{CLOCK_SKEW}s:+{}s", duration.0),
                 "-O",
                 "no-agent-forwarding",
             ]);
@@ -221,6 +212,7 @@ impl SshConfig {
 }
 
 struct Session {
+    guard: File,
     dir: PathBuf,
     public: PathBuf,
     certificate: PathBuf,
@@ -234,7 +226,15 @@ impl Session {
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
+        let guard = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("lock"))?;
+        guard.lock()?;
         Ok(Self {
+            guard,
             public: dir.join("session.pub"),
             certificate: dir.join("session-cert.pub"),
             socket: dir.join("agent"),
@@ -261,8 +261,9 @@ impl Session {
     }
 
     fn lock(&self) -> Result<()> {
-        if self.has_key()? {
-            checked(self.add().args(["-q", "-d"]).arg(&self.public))?;
+        self.guard.set_len(0)?;
+        if self.socket.try_exists()? && self.agent_running()? {
+            checked(self.add().args(["-q", "-D"]))?;
         }
         for path in [&self.certificate, &self.public] {
             if path.try_exists()? {
@@ -274,7 +275,8 @@ impl Session {
 
     fn status(&self) -> Result<()> {
         if self.certificate.try_exists()? && self.has_key()? {
-            let cert = Certificate::read_file(&self.certificate)?;
+            let cert = Certificate::read_file(&self.certificate)
+                .with_context(|| format!("Could not read {}", self.certificate.display()))?;
             let left = cert.valid_before().saturating_sub(now()?);
             if left > 0 {
                 println!(
@@ -290,13 +292,17 @@ impl Session {
         Ok(())
     }
 
-    fn install(&self, key: &PrivateKey, duration: u64) -> Result<()> {
+    fn agent_running(&self) -> Result<bool> {
         let probe = self
             .add()
             .arg("-l")
             .output()
             .context("Could not run ssh-add")?;
-        if probe.status.code() == Some(2) {
+        Ok(probe.status.code() != Some(2))
+    }
+
+    fn install(&self, key: &PrivateKey, duration: u64) -> Result<()> {
+        if !self.agent_running()? {
             if self.socket.try_exists()? {
                 fs::remove_file(&self.socket)?;
             }
@@ -325,15 +331,19 @@ impl Session {
         Ok(())
     }
 
-    fn unlock(&self, settings: &SshConfig, receive: bool) -> Result<()> {
+    fn unlock(&mut self, settings: &SshConfig, receive: bool) -> Result<()> {
         let pair = ed25519_compact::KeyPair::generate();
         let key = PrivateKey::new(Ed25519Keypair::from_bytes(&pair.sk)?.into(), "")?;
         let public = key.public_key();
+        let request = public.to_openssh()?;
+        self.guard.set_len(0)?;
+        self.guard.write_all(request.as_bytes())?;
+        self.guard.unlock()?;
         let signed = if receive {
-            println!("{}", public.to_openssh()?);
+            println!("{request}");
             io::stdout().flush()?;
             let (send, recv) = mpsc::channel();
-            std::thread::spawn(move || send.send(message(io::stdin())));
+            std::thread::spawn(move || send.send(message(io::stdin().lock())));
             recv.recv_timeout(Duration::from_secs(120))
                 .context("Timed out waiting for the signed certificate")??
         } else {
@@ -362,17 +372,29 @@ impl Session {
                 && cert.valid_principals() == std::slice::from_ref(&settings.principal),
             "Unexpected SSH certificate"
         );
+        self.guard.lock()?;
+        self.guard.rewind()?;
+        let mut pending = String::new();
+        self.guard.read_to_string(&mut pending)?;
+        ensure!(
+            pending == request,
+            "SSH unlock cancelled by a lock or newer unlock"
+        );
+        self.guard.set_len(0)?;
         let time = now()?;
+        let maximum = u64::from(settings.lifetime.0);
         ensure!(
             cert.valid_after() <= time
                 && time < cert.valid_before()
-                && cert.valid_before() - cert.valid_after() <= u64::from(settings.lifetime.0),
+                && cert.valid_before() - cert.valid_after() <= maximum + CLOCK_SKEW,
             "Invalid certificate lifetime"
         );
-        self.install(&key, cert.valid_before() - time)?;
-        self.lock()?;
-        fs::rename(public_path, &self.public)?;
+        self.install(&key, maximum.min(cert.valid_before() - time))?;
         fs::rename(cert_path, &self.certificate)?;
+        if self.has_key()? {
+            checked(self.add().args(["-q", "-d"]).arg(&self.public))?;
+        }
+        fs::rename(public_path, &self.public)?;
         Ok(())
     }
 }
