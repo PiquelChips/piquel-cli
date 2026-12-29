@@ -3,7 +3,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, Write},
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -68,12 +68,11 @@ impl SshCommand {
                 session.lock()?;
                 session.status()
             }
-            Self::Unlock { machine: None } | Self::Receive | Self::Status { machine: None } => {
+            Self::Status { machine: None } => Session::open()?.status(),
+            Self::Unlock { machine: None } | Self::Receive => {
                 let config = config::load_config(path)?;
                 let mut session = Session::open()?;
-                if !matches!(self, Self::Status { .. }) {
-                    session.unlock(config.ssh_settings()?, matches!(self, Self::Receive))?;
-                }
+                session.unlock(config.ssh_settings()?, matches!(self, Self::Receive))?;
                 session.status()
             }
         }
@@ -255,22 +254,32 @@ impl Session {
         command
     }
 
+    fn agent_output(&self, action: &str, file: Option<&Path>) -> Result<Output> {
+        self.add()
+            .arg(action)
+            .args(file)
+            .output()
+            .with_context(|| format!("Could not run ssh-add {action}"))
+    }
+
     fn has_key(&self) -> Result<bool> {
         Ok(self.public.try_exists()?
             && self
-                .add()
-                .arg("-T")
-                .arg(&self.public)
-                .stderr(Stdio::null())
-                .status()
-                .context("Could not run ssh-add")?
+                .agent_output("-T", Some(&self.public))?
+                .status
                 .success())
     }
 
     fn lock(&self) -> Result<()> {
         self.guard.set_len(0)?;
-        if self.socket.try_exists()? && self.identities()?.is_some() {
-            checked(self.add().args(["-q", "-D"]))?;
+        if self.socket.try_exists()? {
+            let result = self.agent_output("-D", None)?;
+            ensure!(
+                matches!(result.status.code(), Some(0 | 2)),
+                "ssh-add -D failed with {}: {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            );
         }
         for path in [&self.certificate, &self.public] {
             if path.try_exists()? {
@@ -300,16 +309,16 @@ impl Session {
     }
 
     fn identities(&self) -> Result<Option<String>> {
-        let keys = self
-            .add()
-            .arg("-L")
-            .output()
-            .context("Could not run ssh-add")?;
+        let keys = self.agent_output("-L", None)?;
         match keys.status.code() {
             Some(0) => Ok(Some(String::from_utf8(keys.stdout)?)),
-            Some(1) => Ok(Some(String::new())),
+            Some(1) if keys.stderr.is_empty() && !keys.stdout.is_empty() => Ok(Some(String::new())),
             Some(2) => Ok(None),
-            _ => anyhow::bail!("ssh-add -L failed with {}", keys.status),
+            _ => anyhow::bail!(
+                "ssh-add -L failed with {}: {}",
+                keys.status,
+                String::from_utf8_lossy(&keys.stderr).trim()
+            ),
         }
     }
 
@@ -407,8 +416,18 @@ impl Session {
         let old_key = tmp.path().join("previous.pub");
         for identity in previous.lines() {
             fs::write(&old_key, format!("{identity}\n"))?;
-            checked(self.add().args(["-q", "-d"]).arg(&old_key))
-                .context("New certificate installed but could not remove a previous key")?;
+            let removed = self.agent_output("-d", Some(&old_key))?;
+            if !removed.status.success() {
+                let current = self
+                    .identities()?
+                    .context("SSH agent disconnected during renewal")?;
+                ensure!(
+                    !current.is_empty() && !current.lines().any(|key| key == identity),
+                    "New certificate installed but ssh-add -d failed with {}: {}",
+                    removed.status,
+                    String::from_utf8_lossy(&removed.stderr).trim()
+                );
+            }
         }
         Ok(())
     }
