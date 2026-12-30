@@ -1,5 +1,10 @@
 # piquel-cli
 
+> [!IMPORTANT]
+> Development has moved to [PiquelChips/dotfiles](https://github.com/PiquelChips/dotfiles).
+> See [cli/](https://github.com/PiquelChips/dotfiles/tree/main/cli) for the Rust source and current instructions.
+> Please open new issues and pull requests in dotfiles. This repository is archived.
+
 `piquel` is a small Rust CLI for opening project and ad hoc workspaces in
 tmux. It reads a JSON config, lists configured projects, opens tmux sessions
 from reusable templates, and can route through `fzf` when picking a running
